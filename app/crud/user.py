@@ -165,3 +165,14 @@ async def list_users(session: AsyncSession) -> list[User]:
     """Every account. Admin-only via the router."""
     result = await session.execute(select(User))
     return result.scalars().all()
+
+
+async def list_receptionists(session: AsyncSession, hotel_id: str | None = None) -> list[User]:
+    """List receptionist accounts, optionally scoped to one hotel owner."""
+    query = select(User)
+    if hotel_id is not None:
+        query = query.where(User.hotel_id == hotel_id)
+
+    result = await session.execute(query)
+    users = result.scalars().all()
+    return [user for user in users if user.has_role(UserRole.RECEPTIONIST)]

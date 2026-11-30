@@ -52,3 +52,34 @@ def test_receptionist_is_bound_to_the_creating_hotel():
 
     assert receptionist.can_access_hotel(host.id)
     assert not receptionist.can_access_hotel(other_hotel.id)
+
+
+def test_receptionist_listing_is_scoped_to_host_hotel():
+    async def _run():
+        host = User(email="host@example.com", hashed_password="hash")
+        host.id = uuid.uuid4()
+        host.role = UserRole.HOST
+
+        with patch("app.routers.users.list_receptionists", new=AsyncMock(return_value=[])) as mocked:
+            from app.routers.users import read_receptionists
+            await read_receptionists(current_user=host, session=AsyncMock())
+
+        mocked.assert_awaited_once()
+        assert mocked.await_args.kwargs["hotel_id"] == str(host.id)
+
+    asyncio.run(_run())
+
+
+def test_receptionist_listing_is_unscoped_for_admin():
+    async def _run():
+        admin = User(email="admin@example.com", hashed_password="hash")
+        admin.role = UserRole.ADMIN
+
+        with patch("app.routers.users.list_receptionists", new=AsyncMock(return_value=[])) as mocked:
+            from app.routers.users import read_receptionists
+            await read_receptionists(current_user=admin, session=AsyncMock())
+
+        mocked.assert_awaited_once()
+        assert mocked.await_args.kwargs["hotel_id"] is None
+
+    asyncio.run(_run())

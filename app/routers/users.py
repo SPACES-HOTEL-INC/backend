@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.dependencies import get_current_user, require_admin, require_host
-from ..crud.user import add_role_to_user, create_user, get_user_by_email, get_user_by_id, list_users, update_user
+from ..crud.user import add_role_to_user, create_user, get_user_by_email, get_user_by_id, list_users, update_user, list_receptionists
 from ..database import get_async_session
 from ..schemas.user import UserCreate, UserRead, UserUpdate
 from ..models.user import UserRole
@@ -77,6 +77,23 @@ async def create_receptionist(
     await session.commit()
     await session.refresh(user)
     return user
+
+
+@router.get("/receptionists", response_model=list[UserRead])
+async def read_receptionists(
+    current_user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """List receptionist accounts available to the signed-in user.
+
+    Platform admins receive all receptionist accounts. Hotel owners receive only
+    accounts bound to their hotel_id, matching the POST creation endpoint.
+    """
+    if not current_user.is_admin and not current_user.is_host:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Host or admin access required")
+
+    hotel_id = None if current_user.is_admin else current_user.id
+    return await list_receptionists(session, hotel_id=str(hotel_id) if hotel_id is not None else None)
 
 
 @router.get("/{user_id}", response_model=UserRead)
