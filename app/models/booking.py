@@ -38,7 +38,11 @@ class Booking(Base):
     status = Column(
         # native_enum=False stores this as VARCHAR + a CHECK constraint rather
         # than a Postgres enum, so adding a status does not need a type migration.
-        SQLEnum(BookingStatus, native_enum=False),
+        SQLEnum(
+            BookingStatus,
+            native_enum=False,
+            values_callable=lambda enum_class: [member.value for member in enum_class],
+        ),
         nullable=False,
         default=BookingStatus.PENDING,
     )

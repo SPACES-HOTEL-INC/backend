@@ -31,3 +31,16 @@ def test_booking_read_populates_property_and_date_fields_from_model():
     assert result.property_id == booking.room.property_id
     assert result.check_in_date == booking.check_in
     assert result.check_out_date == booking.check_out
+
+
+def test_booking_status_database_values_are_lowercase():
+    status_column = Booking.__table__.c.status
+
+    assert status_column.type.enums == [
+        "pending",
+        "confirmed",
+        "checked_in",
+        "cancelled",
+        "completed",
+        "no_show",
+    ]
