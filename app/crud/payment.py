@@ -47,7 +47,7 @@ async def create_payment(session: AsyncSession, payment_in: PaymentCreate) -> Pa
     The schema carries booking_id as a string, so it is coerced to a UUID before
     insertion. The caller checks the amount against the booking.
     """
-    data = payment_in.model_dump()
+    data = payment_in.model_dump(exclude={"redirect_url", "client_reference"})
     booking_id = data.get("booking_id")
     data["booking_id"] = uuid.UUID(str(booking_id)) if booking_id is not None else None
     payment = Payment(**data)

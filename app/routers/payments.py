@@ -20,6 +20,7 @@ from ..core.flutterwave import (
     build_checkout_payload,
     create_flutterwave_payment,
     make_tx_ref,
+    normalize_payment_response,
     verify_flutterwave_transaction,
     verify_webhook_signature,
 )
@@ -37,6 +38,8 @@ from ..crud.payment import (
 )
 from ..database import get_async_session
 from ..models.payment import Payment, PaymentStatus
+from ..models.user import User
+from ..core.email import send_booking_email
 from ..schemas.payment import PaymentCreate, PaymentRead, PaymentUpdate
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
@@ -69,6 +72,14 @@ async def initiate_payment(
         forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
         public_host = forwarded_host or request.url.netloc
         redirect_url = f"{forwarded_proto}://{public_host}/payment/callback"
+
+    payment_options_by_method = {
+        "card": "card",
+        "bank_transfer": "account",
+        "ussd": "ussd",
+        "paystack": "card",
+        "flutterwave": "card,account,ussd",
+    }
     payload = build_checkout_payload(
         amount=payment.amount,
         currency=payment.currency,
@@ -76,6 +87,7 @@ async def initiate_payment(
         tx_ref=tx_ref,
         booking_id=str(payment.booking_id),
         user_id=str(user.id),
+        payment_options=payment_options_by_method.get(payment_in.payment_method, "card,account,ussd"),
         redirect_url=redirect_url,
         customer_name=user.full_name or user.email,
     )
@@ -90,6 +102,7 @@ async def initiate_payment(
     if gateway_response.get("status") != "success":
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=gateway_response.get("message", "Flutterwave rejected the payment initialization"))
 
+    gateway_response = normalize_payment_response(gateway_response, payment_method=payment_in.payment_method)
     payment.transaction_ref = tx_ref
     payment.gateway_response = gateway_response
     session.add(payment)
@@ -158,7 +171,20 @@ async def apply_payment_status(session: AsyncSession, payment: Payment, status_v
         if payment.status not in {PaymentStatus.success, PaymentStatus.refunded}:
             payment.status = PaymentStatus.success
             payment.paid_at = datetime.now(timezone.utc)
-            await hold_booking_wallet_funds(session, payment.booking_id)
+            confirmed_booking = await hold_booking_wallet_funds(session, payment.booking_id)
+            if confirmed_booking:
+                guest_result = session.get(User, confirmed_booking.user_id)
+                guest = await guest_result if hasattr(guest_result, "__await__") else guest_result
+                if isinstance(guest, User) and guest.email:
+                    try:
+                        await send_booking_email(
+                            guest.email,
+                            booking_id=str(payment.booking_id),
+                            status_name="confirmed",
+                            spc_code=confirmed_booking.spc_code,
+                        )
+                    except Exception:
+                        pass
     elif normalized in {"failed", "failure", "cancelled", "canceled"}:
         if payment.status == PaymentStatus.pending:
             payment.status = PaymentStatus.failed

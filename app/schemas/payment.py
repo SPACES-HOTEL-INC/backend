@@ -20,7 +20,7 @@ class PaymentBase(BaseModel):
 
 
 class PaymentCreate(PaymentBase):
-    """Payment initiation payload."""
+    """Payment initiation payload containing only persisted request fields."""
 
 
 class PaymentUpdate(BaseModel):

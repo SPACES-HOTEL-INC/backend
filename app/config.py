@@ -57,12 +57,11 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
 
-    # SendGrid Transactional Email
-    # Optional so the service still boots without a mail provider; OTP
-    # delivery is skipped (and logged) when these are missing.
-    SENDGRID_API_KEY: str | None = None
-    EMAILS_FROM: str = "no-reply@spaces.app"
+    # Resend transactional email
+    RESEND_API_KEY: str | None = None
+    EMAILS_FROM: str = "Spaces <onboarding@resend.dev>"
     EMAILS_FROM_NAME: str = "Spaces"
+    FRONTEND_URL: str = "http://localhost:3000"
 
     # Browser origins allowed to call this API.
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]

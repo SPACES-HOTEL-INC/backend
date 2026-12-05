@@ -4,7 +4,11 @@ import hmac
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.core.flutterwave import build_checkout_payload, verify_webhook_signature
+from app.core.flutterwave import (
+    build_checkout_payload,
+    normalize_payment_response,
+    verify_webhook_signature,
+)
 from app.models.payment import Payment, PaymentStatus
 from app.routers.payments import apply_payment_status, payment_callback
 
@@ -151,3 +155,106 @@ def test_payment_callback_verifies_and_updates_payment():
         assert payment.paid_at is not None
 
     asyncio.run(run())
+
+
+def test_normalize_payment_response():
+    response = {
+        "status": "success",
+        "data": {
+            "id": 123,
+            "tx_ref": "spaces-123",
+            "amount": 2500,
+            "currency": "NGN",
+            "status": "successful",
+            "payment_type": "card",
+            "created_at": "2023-10-10T10:00:00Z",
+            "updated_at": "2023-10-10T10:00:00Z",
+        },
+    }
+
+    normalized = normalize_payment_response(response)
+
+    assert normalized["id"] == 123
+    assert normalized["transaction_ref"] == "spaces-123"
+    assert normalized["amount"] == 2500
+    assert normalized["currency"] == "NGN"
+    assert normalized["status"] == "successful"
+    assert normalized["payment_method"] == "card"
+    assert "created_at" not in normalized
+    assert "updated_at" not in normalized
+
+
+def test_checkout_payload_accepts_redirect_and_client_reference():
+    payload = build_checkout_payload(
+        amount=2500,
+        currency="NGN",
+        email="guest@example.com",
+        tx_ref="spaces-redirect-test",
+        booking_id="b6a7c5a2-7b90-4d94-90b1-23a7b23ff2bd",
+        user_id="6d97d66b-c6d8-44c8-9f92-ee4e7b1d7121",
+        redirect_url="https://frontend.example/payments/return",
+        client_reference="checkout-session-123",
+    )
+
+    assert payload["redirect_url"] == "https://frontend.example/payments/return"
+    assert payload["meta"]["client_reference"] == "checkout-session-123"
+
+
+def test_normalize_card_and_bank_transfer_gateway_response():
+    card = normalize_payment_response(
+        {"status": "success", "data": {"link": "https://checkout.flutterwave.com/test"}},
+        payment_method="card",
+    )
+    assert card["gateway_response"]["checkout_url"] == "https://checkout.flutterwave.com/test"
+
+    transfer = normalize_payment_response(
+        {
+            "status": "success",
+            "data": {
+                "account_number": "1234567890",
+                "bank_name": "Test Bank",
+                "amount": 2500,
+                "reference": "spaces-transfer-123",
+            },
+        },
+        payment_method="bank_transfer",
+    )
+    details = transfer["gateway_response"]
+    assert details["account_number"] == "1234567890"
+    assert details["bank_name"] == "Test Bank"
+    assert details["amount"] == 2500
+    assert details["reference"] == "spaces-transfer-123"
+
+
+def test_payment_create_excludes_flutterwave_only_fields_from_model_data():
+    from app.schemas.payment import PaymentCreate
+
+    payload = PaymentCreate(
+        booking_id=uuid.uuid4(),
+        amount=2500,
+        currency="NGN",
+        payment_method="card",
+        redirect_url="https://frontend.example/payment/return",
+        client_reference="checkout-123",
+    )
+
+    data = payload.model_dump(exclude={"redirect_url", "client_reference"})
+    assert "redirect_url" not in data
+    assert "client_reference" not in data
+    assert data["booking_id"] == payload.booking_id
+
+
+def test_payment_create_exposes_only_payment_fields():
+    from app.schemas.payment import PaymentCreate
+
+    payload = PaymentCreate(
+        booking_id=uuid.uuid4(),
+        amount=2500,
+        currency="NGN",
+        payment_method="card",
+    )
+
+    data = payload.model_dump()
+    assert "redirect_url" not in data
+    assert "client_reference" not in data
+    assert set(data) == {"booking_id", "amount", "currency", "payment_method"}

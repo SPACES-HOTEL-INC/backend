@@ -13,6 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..core.dependencies import get_current_user, get_current_user_optional
 from ..core.otp import send_otp_email
+from ..core.email import (
+    send_login_email,
+    send_password_changed_email,
+    send_password_reset_email,
+)
 from ..core.security import create_access_token, create_refresh_token, create_reset_token, decode_token
 from ..crud.user import (
     add_role_to_user,
@@ -145,7 +150,10 @@ async def login(form_data: UserLogin, session: AsyncSession = Depends(get_async_
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Please verify your email address before signing in.",
         )
-    # The token subject is the user id, which the auth dependency reads back.
+    try:
+        await send_login_email(user.email, user.full_name)
+    except Exception:
+        pass
     access_token = create_access_token(subject=str(user.id), expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
     refresh_token = create_refresh_token(subject=str(user.id))
     return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
@@ -217,10 +225,12 @@ async def forgot_password(
         return {"detail": "If an account exists for this email, password reset instructions have been sent."}
 
     reset_token = create_reset_token(subject=str(user.id))
-    # The token is intentionally not returned to the client. If an email provider
-    # is configured, the token should be mailed to the user instead.
-    import logging
-    logging.getLogger(__name__).warning("Password reset token issued for %s", user.email)
+    try:
+        await send_password_reset_email(user.email, reset_token)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).error("Failed to send password reset email to %s: %s", user.email, exc)
+
     return {"detail": "If an account exists for this email, password reset instructions have been sent."}
 
 
@@ -249,4 +259,8 @@ async def reset_password(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired reset token")
 
     await update_user(session, user, UserUpdate(password=request.new_password), current_user_role="admin")
+    try:
+        await send_password_changed_email(user.email)
+    except Exception:
+        pass
     return {"detail": "Password reset successful."}

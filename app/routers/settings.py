@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.dependencies import get_current_user
 from ..core.security import get_password_hash, verify_password
+from ..core.email import send_password_changed_email
 from ..database import get_async_session
 from ..models.property import Property
 from ..models.user import User
@@ -204,6 +205,10 @@ async def update_password_settings(
     current_user.hashed_password = get_password_hash(payload.newPassword)
     session.add(current_user)
     await session.commit()
+    try:
+        await send_password_changed_email(current_user.email)
+    except Exception:
+        pass
     return _success_response(message="Password updated successfully.")
 
 

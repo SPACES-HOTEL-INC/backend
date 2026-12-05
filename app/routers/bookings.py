@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.dependencies import get_current_user, require_hotel_staff, require_host
+from ..core.email import send_booking_email
 from ..crud.booking import (
     create_booking,
     get_booking_by_id,
@@ -25,6 +26,8 @@ from ..crud.booking import (
 from ..crud.property import get_property_by_id
 from ..database import get_async_session
 from ..models.booking import BookingStatus
+from ..models.payment import PaymentStatus
+from ..models.property import Property
 from ..models.user import User
 from ..schemas.booking import BookingCheckIn, BookingCreate, BookingRead, BookingReadWithRelations
 
@@ -42,7 +45,12 @@ async def create_booking_endpoint(
     The guest id comes from the token, never the request body, so a user cannot
     book on someone else's behalf.
     """
-    return await create_booking(session, booking_in, user.id)
+    booking = await create_booking(session, booking_in, user.id)
+    try:
+        await send_booking_email(user.email, booking_id=str(booking.id), status_name="pending")
+    except Exception:
+        pass
+    return booking
 
 
 @router.get("/mine", response_model=list[BookingRead])
@@ -85,26 +93,46 @@ async def get_booking(
     return booking
 
 
-@router.post("/{booking_id}/check-in", response_model=BookingRead)
+@router.post("/{booking_id}/check-in", response_model=BookingReadWithRelations)
 async def check_in_booking_endpoint(
     booking_id: uuid.UUID,
     payload: BookingCheckIn,
     user: User = Depends(require_hotel_staff),
     session: AsyncSession = Depends(get_async_session)
 ):
-    """Validate the guest's SPC code and mark them as checked in.
+    """Validate a booking ID and guest SPC code, then check the guest in."""
+    if payload.booking_id != booking_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Booking ID in the request body does not match the URL booking ID.")
 
-    Only hotel staff can do this; the guest can no longer cancel once the code has
-    been used to start the stay.
-    """
     booking = await get_booking_by_id(session, booking_id)
     if not booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
 
+    if booking.room is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking room could not be found.")
+
+    property_id = booking.room.property_id
+    if property_id is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking property could not be found.")
+
+    property_obj = await session.get(Property, property_id)
+    if property_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking property not found")
+    if not user.can_access_hotel(property_obj.owner_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This booking belongs to another hotel.")
+
+    if booking.status == BookingStatus.CHECKED_IN or booking.checked_in_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking has already been checked in.")
     if booking.status == BookingStatus.CANCELLED:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is cancelled and cannot be checked in.")
     if booking.status == BookingStatus.COMPLETED:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already completed.")
+
+    payment_obj = getattr(booking, "payment", None)
+    payments = payment_obj if isinstance(payment_obj, (list, tuple)) else ([payment_obj] if payment_obj is not None else [])
+    if not any(getattr(payment, "status", None) == PaymentStatus.success for payment in payments):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Successful payment is required before check-in.")
+
     if booking.spc_code is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This booking has no SPC code assigned.")
 
@@ -136,4 +164,9 @@ async def cancel_booking_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
     if str(booking.user_id) != str(user.id) and not user.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-    return await cancel_booking(session, booking_id)
+    cancelled = await cancel_booking(session, booking_id)
+    try:
+        await send_booking_email(user.email, booking_id=str(cancelled.id), status_name="cancelled")
+    except Exception:
+        pass
+    return cancelled

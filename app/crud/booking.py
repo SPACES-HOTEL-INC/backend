@@ -87,7 +87,7 @@ async def create_booking(session: AsyncSession, booking: BookingCreate, user_id:
         check_in=check_in,
         check_out=check_out,
         total_price=total_price,
-        spc_code=generate_spc_code(),
+        spc_code=None,
     )
     db_booking.room = room
     session.add(db_booking)
@@ -98,7 +98,11 @@ async def create_booking(session: AsyncSession, booking: BookingCreate, user_id:
 
 async def get_booking_by_id(session: AsyncSession, booking_id: uuid.UUID) -> Optional[Booking]:
     """Fetch one booking, or None. Callers do the ownership check."""
-    result = await session.execute(select(Booking).options(selectinload(Booking.room)).where(Booking.id == booking_id))
+    result = await session.execute(
+        select(Booking)
+        .options(selectinload(Booking.room), selectinload(Booking.payment))
+        .where(Booking.id == booking_id)
+    )
     return result.scalar_one_or_none()
 
 
@@ -164,9 +168,14 @@ async def hold_booking_wallet_funds(session: AsyncSession, booking_id: uuid.UUID
     amount = Decimal(str(db_booking.total_price))
     current_pending = Decimal(str(property_obj.pending_balance or 0))
     property_obj.pending_balance = float(current_pending + amount)
+    db_booking.status = BookingStatus.CONFIRMED
+    if not db_booking.spc_code:
+        db_booking.spc_code = generate_spc_code()
+    session.add(db_booking)
     session.add(property_obj)
     await session.commit()
     await session.refresh(property_obj)
+    await session.refresh(db_booking)
     return db_booking
 
 
@@ -232,10 +241,10 @@ async def reverse_booking_wallet_hold(session: AsyncSession, booking_id: uuid.UU
 
 
 async def cancel_booking(session: AsyncSession, booking_id: uuid.UUID) -> Booking:
-    """Mark a booking cancelled.
+    """Cancel an unpaid booking or reject cancellation of a paid booking.
 
-    The row is kept rather than deleted, so payment and review history survive.
-    Cancellation is refused once reception has already checked the guest in.
+    Paid reservations are kept for payment/history integrity. Unpaid and
+    already-failed reservations may be cancelled normally.
     """
     db_booking = await get_booking_by_id(session, booking_id)
     if not db_booking:
@@ -245,6 +254,17 @@ async def cancel_booking(session: AsyncSession, booking_id: uuid.UUID) -> Bookin
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cancellation not allowed after check-in has started.",
+        )
+
+    from ..models.payment import Payment, PaymentStatus
+    payment_result = await session.execute(
+        select(Payment).where(Payment.booking_id == booking_id)
+    )
+    payments = list(payment_result.scalars().all())
+    if any(payment.status == PaymentStatus.success for payment in payments):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Paid bookings cannot be cancelled through this endpoint.",
         )
 
     db_booking.status = BookingStatus.CANCELLED
@@ -292,6 +312,7 @@ async def list_bookings_for_hotel(session: AsyncSession, hotel_id: uuid.UUID) ->
         .options(
             selectinload(Booking.room).selectinload(Room.property),
             selectinload(Booking.user),
+            selectinload(Booking.payment),
         )
     )
     return list(result.scalars().all())

@@ -71,8 +71,9 @@ class BookingUpdate(BaseModel):
 
 
 class BookingCheckIn(BaseModel):
-    """Guest arrival validation using the SPC code sent to the guest."""
+    """Guest arrival validation using the booking and SPC code sent to the guest."""
 
+    booking_id: uuid.UUID = Field(..., description="Booking to check in.")
     spc_code: str = Field(..., min_length=4, max_length=32)
 
 
@@ -94,12 +95,10 @@ class BookingRead(BookingBase):
 
 
 class BookingReadWithRelations(BookingRead):
-    """BookingRead plus denormalised guest and property names.
+    """Host-facing booking details without exposing the guest SPC receipt code."""
 
-    Used by the host bookings list so the dashboard does not have to make a
-    second request per row to label them.
-    """
-
+    spc_code: str | None = Field(default=None, exclude=True)
+    payment_status: Literal["pending", "success", "failed", "refunded"] | None = None
     guest_name: str | None = None
     guest_email: str | None = None
     room_title: str | None = None

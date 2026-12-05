@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum as PyEnum
 
-from sqlalchemy import Column, DateTime, Enum as SQLEnum, Float, ForeignKey, String, func
+from sqlalchemy import Column, DateTime, Enum as SQLEnum, ForeignKey, Numeric, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -50,7 +50,7 @@ class Booking(Base):
     spc_code = Column(String(32), nullable=True, unique=True)
     checked_in_at = Column(DateTime(timezone=True), nullable=True)
     # Priced at creation time so later rate changes do not alter past bookings.
-    total_price = Column(Float, nullable=True)
+    total_price = Column(Numeric(10, 2), nullable=True)
     # Database-side default as well, so rows created outside the app still get one.
     created_at = Column(
         DateTime(timezone=True),
@@ -95,3 +95,14 @@ class Booking(Base):
     @guest_id.setter
     def guest_id(self, value):
         self.user_id = value
+
+    @property
+    def payment_status(self):
+        """Latest payment state for host dashboards, without exposing SPC codes."""
+        payment_obj = self.payment
+        if isinstance(payment_obj, (list, tuple)):
+            if not payment_obj:
+                return None
+            payment_obj = payment_obj[0]
+        status = getattr(payment_obj, "status", None)
+        return status.value if hasattr(status, "value") else status

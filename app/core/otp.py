@@ -56,7 +56,7 @@ def is_otp_expired(expires_at: datetime | None) -> bool:
 
 
 async def send_otp_email(email: str, code: str) -> None:
-    """Deliver the verification code through SendGrid.
+    """Deliver the verification code through Resend.
 
     Dispatch failures are logged and swallowed: the OTP is already persisted, so
     a provider outage must not fail the signup or resend request. The user can
@@ -65,7 +65,7 @@ async def send_otp_email(email: str, code: str) -> None:
     logger.info("Email verification OTP issued for %s (expires in %s min)", email, settings.OTP_EXPIRY_MINUTES)
 
     if not is_email_configured():
-        logger.warning("SendGrid is not configured; skipping OTP email for %s", email)
+        logger.warning("Resend is not configured; skipping OTP email for %s", email)
         return
 
     try:
