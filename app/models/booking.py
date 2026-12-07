@@ -4,9 +4,10 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum as PyEnum
 
-from sqlalchemy import Column, DateTime, Enum as SQLEnum, ForeignKey, Numeric, String, func
+from sqlalchemy import Column, DateTime, Enum as SQLEnum, ForeignKey, Numeric, String, func, inspect
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
+from sqlalchemy.orm.attributes import NO_VALUE
 
 from ..database import Base
 
@@ -103,10 +104,18 @@ class Booking(Base):
     @property
     def payment_status(self):
         """Latest payment state for host dashboards, without exposing SPC codes."""
-        payment_obj = self.payment
-        if isinstance(payment_obj, (list, tuple)):
-            if not payment_obj:
+        try:
+            state = inspect(self).attrs.payment.loaded_value
+        except (AttributeError, KeyError):
+            return None
+        if state is NO_VALUE or state is None:
+            return None
+        if not hasattr(state, "__iter__") or isinstance(state, (str, dict)):
+            payment_obj = state
+        else:
+            payments = list(state)
+            if not payments:
                 return None
-            payment_obj = payment_obj[0]
+            payment_obj = payments[0]
         status = getattr(payment_obj, "status", None)
         return status.value if hasattr(status, "value") else status

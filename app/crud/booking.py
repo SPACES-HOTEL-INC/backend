@@ -338,6 +338,7 @@ async def list_bookings_for_host(session: AsyncSession, host_id: uuid.UUID) -> L
         .options(
             selectinload(Booking.room).selectinload(Room.property),
             selectinload(Booking.user),
+            selectinload(Booking.payment),
         )
     )
     return list(result.scalars().all())
