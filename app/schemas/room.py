@@ -13,6 +13,7 @@ class RoomBase(BaseModel):
     description: str = Field(max_length=2000)
     # gt=0 rejects zero and negative nightly rates.
     price_per_night: float = Field(gt=0)
+    inventory: int = Field(default=1, ge=1, description="Number of physical rooms available for this room type")
 
 
 class RoomCreate(RoomBase):
@@ -65,15 +66,9 @@ class RoomResponse(RoomBase):
 
     @computed_field
     @property
-    def inventory(self) -> int:
-        """Placeholder: availability is not yet calculated from bookings."""
-        return 1
-
-    @computed_field
-    @property
     def is_available(self) -> bool:
-        """Placeholder: always true. Date-range availability is not implemented."""
-        return True
+        """The room type has at least one physical unit configured."""
+        return self.inventory > 0
 
     @computed_field
     @property

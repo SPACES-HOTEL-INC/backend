@@ -5,10 +5,11 @@ from app.core.email import build_otp_email, send_notification
 
 
 def test_build_otp_email_contains_code():
-    message = build_otp_email("guest@example.com", "123456")
-    assert message["subject"] == "Verify your Spaces account"
+    message = build_otp_email("guest@example.com", "123456", "John Doe")
+    assert message["subject"] == "Verify your SpaceAeon account"
     assert "123456" in message["text"]
     assert "123456" in message["html"]
+    assert "John" in message["text"]
 
 
 def test_send_notification_uses_resend_params():
@@ -25,4 +26,10 @@ def test_send_notification_uses_resend_params():
     params = send_sync.call_args.args[0]
     assert params["to"] == ["guest@example.com"]
     assert params["subject"] == "Test"
-    assert params["html"] == "<p>Hello</p>"
+    assert "<html" in params["html"]
+    assert "<p>Hello</p>" in params["html"]
+    assert "info@spaceaeon.online" in params["html"]
+    assert "info2@spaceaeon.online" in params["html"]
+    assert "cid:spaceaeon-logo" in params["html"]
+    assert params["attachments"][0]["filename"] == "spaceaeon-logo.png"
+    assert params["attachments"][0]["content_type"] == "image/png"

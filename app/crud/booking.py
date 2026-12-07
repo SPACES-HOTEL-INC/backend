@@ -57,7 +57,9 @@ async def create_booking(session: AsyncSession, booking: BookingCreate, user_id:
             detail="check_in_date cannot be in the past.",
         )
 
-    result = await session.execute(select(Room).where(Room.id == booking.room_id))
+    result = await session.execute(
+        select(Room).where(Room.id == booking.room_id).with_for_update()
+    )
     room = result.scalar_one_or_none()
 
     if not room:
@@ -65,10 +67,11 @@ async def create_booking(session: AsyncSession, booking: BookingCreate, user_id:
 
     # Reject the booking if the room is already taken for any overlapping night.
     conflicts = await get_conflicting_bookings(session, booking.room_id, check_in, check_out)
-    if conflicts:
+    inventory = max(int(room.inventory or 1), 1)
+    if len(conflicts) >= inventory:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This room is already booked for the selected dates.",
+            detail="No rooms of this type are available for the selected dates.",
         )
 
     # Price server-side when the client did not supply one, so a guest cannot
@@ -286,7 +289,9 @@ async def get_conflicting_bookings(
     result = await session.execute(
         select(Booking).where(
             Booking.room_id == room_id,
-            Booking.status != BookingStatus.CANCELLED,
+            Booking.status.notin_(
+                [BookingStatus.CANCELLED, BookingStatus.COMPLETED, BookingStatus.NO_SHOW]
+            ),
             # existing starts before this stay ends
             Booking.check_in < check_out,
             # and existing ends after this stay starts

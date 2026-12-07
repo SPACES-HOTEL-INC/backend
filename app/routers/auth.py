@@ -91,7 +91,7 @@ async def register(user_in: UserCreate, session: AsyncSession = Depends(get_asyn
     # Brand new account: create it unverified and send the first code.
     user = await create_user(session, user_in)
     code = await issue_otp(session, user)
-    await send_otp_email(user.email, code)
+    await send_otp_email(user.email, code, user.full_name)
     return RegisterResponse.model_validate(user)
 
 
@@ -130,7 +130,7 @@ async def resend_otp_endpoint(payload: OTPResendRequest, session: AsyncSession =
         return OTPMessage(message="This account is already verified. Please sign in.", email=user.email)
 
     code = await issue_otp(session, user)
-    await send_otp_email(user.email, code)
+    await send_otp_email(user.email, code, user.full_name)
     return OTPMessage(message="A new verification code has been sent to your email.", email=user.email)
 
 
@@ -226,7 +226,7 @@ async def forgot_password(
 
     reset_token = create_reset_token(subject=str(user.id))
     try:
-        await send_password_reset_email(user.email, reset_token)
+        await send_password_reset_email(user.email, reset_token, user.full_name)
     except Exception as exc:
         import logging
         logging.getLogger(__name__).error("Failed to send password reset email to %s: %s", user.email, exc)
@@ -260,7 +260,7 @@ async def reset_password(
 
     await update_user(session, user, UserUpdate(password=request.new_password), current_user_role="admin")
     try:
-        await send_password_changed_email(user.email)
+        await send_password_changed_email(user.email, user.full_name)
     except Exception:
         pass
     return {"detail": "Password reset successful."}

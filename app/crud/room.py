@@ -18,6 +18,7 @@ async def create_room(session: AsyncSession, room_data: RoomCreate, property_id:
         title=room_data.title,
         description=room_data.description,
         price_per_night=room_data.price_per_night,
+        inventory=room_data.inventory,
         # URLs may arrive as HttpUrl objects; the column stores plain strings.
         images=[str(url) for url in room_data.images],
     )

@@ -47,7 +47,7 @@ async def create_booking_endpoint(
     """
     booking = await create_booking(session, booking_in, user.id)
     try:
-        await send_booking_email(user.email, booking_id=str(booking.id), status_name="pending")
+        await send_booking_email(user.email, booking_id=str(booking.id), status_name="pending", name=user.full_name)
     except Exception:
         pass
     return booking
@@ -166,7 +166,7 @@ async def cancel_booking_endpoint(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     cancelled = await cancel_booking(session, booking_id)
     try:
-        await send_booking_email(user.email, booking_id=str(cancelled.id), status_name="cancelled")
+        await send_booking_email(user.email, booking_id=str(cancelled.id), status_name="cancelled", name=user.full_name)
     except Exception:
         pass
     return cancelled

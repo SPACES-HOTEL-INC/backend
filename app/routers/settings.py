@@ -206,7 +206,7 @@ async def update_password_settings(
     session.add(current_user)
     await session.commit()
     try:
-        await send_password_changed_email(current_user.email)
+        await send_password_changed_email(current_user.email, current_user.full_name)
     except Exception:
         pass
     return _success_response(message="Password updated successfully.")

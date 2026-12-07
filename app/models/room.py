@@ -18,6 +18,10 @@ class Room(Base):
     # Indexed for "cheapest available" style queries.
     price_per_night = Column(Float, nullable=False, index=True)
 
+    # Number of physical rooms represented by this room type. For example,
+    # inventory=3 means three VVIP rooms may overlap-book at the same dates.
+    inventory = Column(Integer, nullable=False, default=1, server_default="1")
+
     # Store dynamic image lists directly as JSON string arrays
     images = Column(JSON, nullable=False)
 

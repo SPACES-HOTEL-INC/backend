@@ -55,7 +55,7 @@ def is_otp_expired(expires_at: datetime | None) -> bool:
     return datetime.now(timezone.utc) >= expires_at
 
 
-async def send_otp_email(email: str, code: str) -> None:
+async def send_otp_email(email: str, code: str, name: str | None = None) -> None:
     """Deliver the verification code through Resend.
 
     Dispatch failures are logged and swallowed: the OTP is already persisted, so
@@ -69,7 +69,7 @@ async def send_otp_email(email: str, code: str) -> None:
         return
 
     try:
-        await send_email(email, code)
+        await send_email(email, code, name)
     except Exception as exc:
         # Deliberately broad: a failed send must never fail the signup or
         # resend request. send_email already normalises provider errors to

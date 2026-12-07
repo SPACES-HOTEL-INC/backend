@@ -182,6 +182,7 @@ async def apply_payment_status(session: AsyncSession, payment: Payment, status_v
                             booking_id=str(payment.booking_id),
                             status_name="confirmed",
                             spc_code=confirmed_booking.spc_code,
+                            name=guest.full_name,
                         )
                     except Exception:
                         pass

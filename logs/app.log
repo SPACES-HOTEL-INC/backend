@@ -66431,3 +66431,9 @@ TypeError: 'redirect_url' is an invalid keyword argument for Payment
 2026-12-03 18:53:31 | INFO | watchfiles.main | 1 change detected
 2026-12-03 18:53:31 | INFO | watchfiles.main | 1 change detected
 2026-12-03 18:53:31 | INFO | watchfiles.main | 1 change detected
+2026-12-07 16:26:23 | WARNING | app.main | Redis unavailable on startup: Error 11001 connecting to redis.railway.internal:6379. getaddrinfo failed.
+2026-12-07 16:26:26 | INFO | app.main | Database connection established successfully.
+2026-12-07 16:27:08 | INFO | app.core.email | Email dispatched to info@spaceaeon.online via Resend
+2026-12-07 16:39:26 | WARNING | app.main | Redis unavailable on startup: Error 11001 connecting to redis.railway.internal:6379. getaddrinfo failed.
+2026-12-07 16:39:29 | INFO | app.main | Database connection established successfully.
+2026-12-07 16:40:08 | INFO | app.core.email | Email dispatched to info@spaceaeon.online via Resend
