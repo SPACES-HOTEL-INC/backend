@@ -166,12 +166,14 @@ async def payment_webhook(request: Request, session: AsyncSession = Depends(get_
         return {"status": "ignored", "message": "Payment not found for transaction reference"}
 
     status_value = str(event_data.get("status", ""))
-    await apply_payment_status(session, payment, status_value, payload)
+    amount = event_data.get("amount")
+    currency = event_data.get("currency")
+    await apply_payment_status(session, payment, status_value, payload, amount, currency)
 
     return {"status": "ok", "payment_id": str(payment.id), "payment_status": payment.status.value}
 
 
-async def apply_payment_status(session: AsyncSession, payment: Payment, status_value: str, payload: dict) -> Payment:
+async def apply_payment_status(session: AsyncSession, payment: Payment, status_value: str, payload: dict, amount: str | None = None, currency: str | None = None) -> Payment:
     """Apply a gateway status once; repeated callbacks must not duplicate wallet holds."""
     normalized = str(status_value).lower()
 
@@ -282,7 +284,9 @@ async def payment_callback(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Transaction reference mismatch")
 
     verified_status = str(data.get("status") or status_value or "")
-    await apply_payment_status(session, payment, verified_status, result)
+    amount = data.get("amount")
+    currency = data.get("currency")
+    await apply_payment_status(session, payment, verified_status, result, amount, currency)
     return {"status": "ok", "payment_id": str(payment.id), "payment_status": payment.status.value}
 
 
@@ -325,3 +329,84 @@ async def fund_wallet(payload: WalletFundRequest, user=Depends(get_current_user)
     before = Decimal(str(wallet_user.wallet_balance or 0)).quantize(Decimal("0.01"))
     after = before + amount
     reference = payload.reference or f"WALLET-FUND-{uuid.uuid4()}"
+    wallet_transaction = WalletTransaction(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        amount=amount,
+        balance_before=before,
+        balance_after=after,
+        currency="NGN",
+        status=WalletTransactionStatus.success,
+        transaction_type=WalletTransactionType.credit,
+        reference=reference,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    session.add(wallet_transaction)
+
+    wallet_user.wallet_balance = after
+    session.add(wallet_user)
+
+    await session.commit()
+    await session.refresh(wallet_transaction)
+    return wallet_transaction
+
+
+@router.post("/wallet/pay", response_model=WalletTransactionRead, status_code=status.HTTP_201_CREATED)
+async def pay_with_wallet(payload: WalletPayRequest, user=Depends(get_current_user), session: AsyncSession = Depends(get_async_session)):
+    """Pay for a booking using wallet funds."""
+    booking = await get_booking_by_id(session, payload.booking_id)
+    if not booking or str(booking.user_id) != str(user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found or not authorized")
+
+    amount = Decimal(str(payload.amount)).quantize(Decimal("0.01"))
+    if amount <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment amount must be greater than zero")
+    if amount != Decimal(str(booking.total_price)).quantize(Decimal("0.01")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment amount must match the booking total")
+
+    result = await session.execute(select(User).where(User.id == user.id).with_for_update())
+    wallet_user = result.scalar_one_or_none()
+    if wallet_user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if wallet_user.wallet_balance is None or Decimal(str(wallet_user.wallet_balance)).quantize(Decimal("0.01")) < amount:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient wallet balance")
+
+    payment = await create_payment(session, PaymentCreate(
+        amount=amount,
+        currency="NGN",
+        payment_method=PaymentMethod.wallet,
+        booking_id=payload.booking_id,
+        user_id=user.id,
+        status=PaymentStatus.success,
+        paid_at=datetime.now(timezone.utc),
+    ))
+    await send_booking_email(
+        user.email,
+        booking_id=str(payment.booking_id),
+        status_name="confirmed",
+        spc_code=booking.spc_code,
+        name=user.full_name,
+    )
+
+    wallet_transaction = WalletTransaction(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        amount=-amount,
+        balance_before=wallet_user.wallet_balance,
+        balance_after=wallet_user.wallet_balance - amount,
+        currency="NGN",
+        status=WalletTransactionStatus.success,
+        transaction_type=WalletTransactionType.debit,
+        reference=f"BOOKING-{payment.id}",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    session.add(wallet_transaction)
+
+    wallet_user.wallet_balance -= amount
+    session.add(wallet_user)
+
+    await session.commit()
+    await session.refresh(payment)
+    return payment

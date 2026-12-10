@@ -61,10 +61,14 @@ class Settings(BaseSettings):
     RESEND_API_KEY: str | None = None
     EMAILS_FROM: str = "Spaces <onboarding@resend.dev>"
     EMAILS_FROM_NAME: str = "Spaces"
-    FRONTEND_URL: str = "http://localhost:3000"
+    FRONTEND_URL: str = "https://app.spaceaeon.online"
 
     # Browser origins allowed to call this API.
-    CORS_ORIGINS: List[str] = ["http://localhost:3000"]
+    CORS_ORIGINS: List[str] = [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "https://app.spaceaeon.online",
+    ]
     ALLOWED_HOSTS: List[str] = ["localhost", "127.0.0.1", "[::1]"]
 
     # "development" enables /docs and /redoc. Use "production" in deployment.
@@ -87,7 +91,7 @@ class Settings(BaseSettings):
     # Browser redirect used after Flutterwave checkout. This should normally
     # point to the backend callback in API-only deployments or a frontend
     # callback URL that forwards the transaction parameters back to the API.
-    PAYMENT_REDIRECT_URL: str | None = None
+    PAYMENT_REDIRECT_URL: str | None = "https://app.spaceaeon.online/payment"
 
     # Flutterwave keys used when creating and verifying payment transactions.
     FLW_PUBLIC_KEY: str = ""
