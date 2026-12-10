@@ -8,7 +8,7 @@ a consumer on the same account.
 import uuid
 from enum import Enum as PyEnum
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, JSON, String, TypeDecorator
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, JSON, Numeric, String, TypeDecorator
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum, UUID
 from sqlalchemy.orm import relationship
 
@@ -152,6 +152,9 @@ class User(Base):
     # Both are cleared once the code is accepted.
     otp_code = Column(String(64), nullable=True)
     otp_expires_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Wallet balance of the user
+    wallet_balance = Column(Numeric(12, 2), nullable=False, default=0, server_default="0")
 
     @property
     def role(self) -> UserRole:

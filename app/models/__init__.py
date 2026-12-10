@@ -11,3 +11,4 @@ from .booking import Booking
 from .payment import Payment
 from .review import Review
 from .chat import Conversation, ChatMessage
+from .wallet import WalletTransaction

@@ -8,6 +8,8 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+import secrets
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from sqlalchemy import select
@@ -37,10 +39,16 @@ from ..crud.payment import (
     update_payment,
 )
 from ..database import get_async_session
-from ..models.payment import Payment, PaymentStatus
+from ..models.payment import Payment, PaymentStatus, PaymentMethod
+from ..models.wallet import WalletTransaction, WalletTransactionType, WalletTransactionStatus
+from ..models.property import Property
+from ..models.booking import BookingStatus
 from ..models.user import User
+from ..schemas.payment import (
+    PaymentCreate, PaymentRead, PaymentUpdate,
+    WalletFundRequest, WalletPayRequest, WalletBalanceRead, WalletTransactionRead,
+)
 from ..core.email import send_booking_email
-from ..schemas.payment import PaymentCreate, PaymentRead, PaymentUpdate
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 callback_router = APIRouter(tags=["payments"])
@@ -276,3 +284,44 @@ async def payment_callback(
     verified_status = str(data.get("status") or status_value or "")
     await apply_payment_status(session, payment, verified_status, result)
     return {"status": "ok", "payment_id": str(payment.id), "payment_status": payment.status.value}
+
+
+@router.get("/wallet/balance", response_model=WalletBalanceRead)
+async def get_wallet_balance(user=Depends(get_current_user), session: AsyncSession = Depends(get_async_session)):
+    """Return the signed-in user's available SpaceAeon balance."""
+    result = await session.execute(select(User).where(User.id == user.id).with_for_update())
+    wallet_user = result.scalar_one()
+    return WalletBalanceRead(balance=float(wallet_user.wallet_balance or 0), currency="NGN")
+
+
+@router.get("/wallet/transactions", response_model=list[WalletTransactionRead])
+async def list_wallet_transactions(user=Depends(get_current_user), session: AsyncSession = Depends(get_async_session)):
+    """Return wallet credits, debits, and refunds for the signed-in user."""
+    result = await session.execute(
+        select(WalletTransaction)
+        .where(WalletTransaction.user_id == user.id)
+        .order_by(WalletTransaction.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+@router.post("/wallet/fund", response_model=WalletTransactionRead, status_code=status.HTTP_201_CREATED)
+async def fund_wallet(payload: WalletFundRequest, user=Depends(get_current_user), session: AsyncSession = Depends(get_async_session)):
+    """Credit wallet funds.
+
+    This direct credit endpoint is a controlled wallet-funding entry point. In production,
+    callers should only receive a successful credit after a verified gateway callback; existing
+    gateway payment logic remains unchanged.
+    """
+    amount = Decimal(str(payload.amount)).quantize(Decimal("0.01"))
+    if amount <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Funding amount must be greater than zero")
+
+    result = await session.execute(select(User).where(User.id == user.id).with_for_update())
+    wallet_user = result.scalar_one_or_none()
+    if wallet_user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    before = Decimal(str(wallet_user.wallet_balance or 0)).quantize(Decimal("0.01"))
+    after = before + amount
+    reference = payload.reference or f"WALLET-FUND-{uuid.uuid4()}"

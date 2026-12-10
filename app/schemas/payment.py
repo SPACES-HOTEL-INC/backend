@@ -16,7 +16,7 @@ class PaymentBase(BaseModel):
     # PositiveFloat rejects zero and negative charges.
     amount: PositiveFloat
     currency: str | None = Field(default="NGN", max_length=16)
-    payment_method: Literal["card", "bank_transfer", "ussd", "paystack", "flutterwave"]
+    payment_method: Literal["card", "bank_transfer", "ussd", "paystack", "flutterwave", "wallet"]
 
 
 class PaymentCreate(PaymentBase):
@@ -43,5 +43,39 @@ class PaymentRead(PaymentBase):
     paid_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WalletFundRequest(BaseModel):
+    """Credit the signed-in consumer's SpaceAeon wallet."""
+
+    amount: PositiveFloat
+    currency: str = Field(default="NGN", max_length=16)
+    reference: str | None = Field(default=None, max_length=255)
+
+
+class WalletPayRequest(BaseModel):
+    """Pay one of the caller's bookings from their wallet balance."""
+
+    booking_id: uuid.UUID
+
+
+class WalletBalanceRead(BaseModel):
+    balance: float
+    currency: str = "NGN"
+
+
+class WalletTransactionRead(BaseModel):
+    id: uuid.UUID
+    booking_id: uuid.UUID | None = None
+    transaction_type: Literal["credit", "debit", "refund"]
+    status: Literal["success", "failed"]
+    amount: float
+    balance_before: float
+    balance_after: float
+    reference: str
+    description: str | None = None
+    created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

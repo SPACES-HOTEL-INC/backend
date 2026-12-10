@@ -37,6 +37,7 @@ class UserResponse(UserBase):
     full_name: Optional[str] = None
     phone_number: Optional[str] = None
     is_verified: bool = False
+    wallet_balance: float = 0.0
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -87,6 +88,7 @@ class UserRead(BaseModel):
     # Every role held. Rows predating the roles column fall back to the primary
     # role so those accounts still report something meaningful.
     roles: list[str] = Field(default_factory=list)
+    wallet_balance: float = 0.0
 
     @field_validator("roles", mode="before")
     @classmethod

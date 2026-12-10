@@ -18,6 +18,7 @@ class PaymentMethod(str, enum.Enum):
     ussd = "ussd"
     paystack = "paystack"
     flutterwave = "flutterwave"
+    wallet = "wallet"
 
 
 class PaymentStatus(str, enum.Enum):
