@@ -18,14 +18,29 @@ cloudinary.config(
 )
 
 async def upload_image_to_cloudinary(file_obj, folder: str = "spaces") -> str:
-    """Uploads a file object to Cloudinary and returns its secure URL.
+    """Upload an image file to Cloudinary and return its secure HTTPS URL."""
+    missing = [
+        name
+        for name, value in (
+            ("CLOUDINARY_CLOUD_NAME", settings.CLOUDINARY_CLOUD_NAME),
+            ("CLOUDINARY_API_KEY", settings.CLOUDINARY_API_KEY),
+            ("CLOUDINARY_API_SECRET", settings.CLOUDINARY_API_SECRET),
+        )
+        if not value
+    ]
+    if missing:
+        raise RuntimeError(
+            "Cloudinary is not configured: missing " + ", ".join(missing)
+        )
 
-    The uploader is synchronous, so the call is pushed onto a worker thread to
-    keep the event loop free while the request is in flight.
-    """
     result = await asyncio.to_thread(
         cloudinary.uploader.upload,
         file_obj,
         folder=folder,
+        resource_type="image",
+        overwrite=False,
     )
-    return result.get("secure_url")
+    secure_url = result.get("secure_url")
+    if not secure_url:
+        raise RuntimeError("Cloudinary upload returned no secure URL")
+    return secure_url

@@ -6,9 +6,8 @@ set further.
 """
 
 import json
-import os
-import shutil
 import uuid
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,10 +23,6 @@ from ..models.room import Room
 from ..schemas.property import PropertyCreate, PropertyRead, PropertyUpdate
 
 router = APIRouter(prefix="/api/v1/properties", tags=["properties"])
-
-# Local fallback target for images when Cloudinary is unavailable or fails.
-UPLOAD_DIR = "static/uploads/properties"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
 def serialize_property_for_cache(property_obj: Property) -> dict:
@@ -150,10 +145,10 @@ async def create_property_endpoint(
 ):
     """Create a property, uploading any attached images.
 
-    Image handling is best-effort per file: a failure on one image is skipped
-    rather than failing the whole request, since a listing without photos is
-    still useful. Contact details are stored as one combined string, and the
-    amenity field accepts either JSON or a comma-separated list.
+    Every uploaded image is sent to Cloudinary. If any image is invalid or
+    Cloudinary cannot complete the upload, the property is not created and the
+    client receives an error instead of receiving a property with local or
+    missing image URLs.
     """
     # Accept JSON first, then fall back to a comma-separated list so the same
     # form field works for both the API client and a plain HTML form.
@@ -164,36 +159,38 @@ async def create_property_endpoint(
 
     normalized_type = property_type.strip().lower() if property_type else property_type
 
-    # Upload images to Cloudinary (preferred) or fallback to local storage
+    # Property creation accepts only Cloudinary-hosted image URLs. Never save
+    # uploaded property images to local disk or database-relative paths.
     saved_image_urls: list[str] = []
     for img in images:
         if not img.filename:
             continue
+
+        if not img.content_type or not img.content_type.lower().startswith("image/"):
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=f"{img.filename} is not a supported image file",
+            )
+
         try:
-            # Attempt Cloudinary upload (async wrapper)
             url = await upload_image_to_cloudinary(img.file, folder="spaces/properties")
-            if url:
-                saved_image_urls.append(url)
-                continue
-        except Exception:
-            # Fall back to saving locally if Cloudinary fails
-            pass
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to upload {img.filename} to Cloudinary",
+            ) from exc
 
-        # Local fallback
-        try:
-            file_ext = os.path.splitext(img.filename)[1]
-            # Random name avoids collisions and stops a client from choosing
-            # the on-disk path.
-            unique_filename = f"{uuid.uuid4().hex}{file_ext}"
-            file_path = os.path.join(UPLOAD_DIR, unique_filename)
-
-            with open(file_path, "wb") as buffer:
-                shutil.copyfileobj(img.file, buffer)
-
-            saved_image_urls.append(f"/static/uploads/properties/{unique_filename}")
-        except Exception:
-            # If even fallback fails, skip the image
-            continue
+        if not url:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Cloudinary returned no URL for {img.filename}",
+            )
+        saved_image_urls.append(url)
 
     # The first uploaded image doubles as the cover shown in listings.
     primary_image_url = saved_image_urls[0] if saved_image_urls else None
