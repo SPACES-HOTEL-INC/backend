@@ -97,7 +97,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="SpaceAeon Backend API",
-    version="0.1.0",
+    version="0.1.3",
     lifespan=lifespan,
     # Interactive docs are disabled in production so the schema is not public.
     docs_url="/docs" if settings.ENV != "production" else None,
@@ -127,7 +127,7 @@ app.add_middleware(
     allow_origins=[str(origin) for origin in settings.CORS_ORIGINS] + [
         "https://space-frontend-dev.vercel.app",
         "https://space-frontend-dev-git-main-samflixdps-projects.vercel.app",
-        "http://localhost:5173",
+        "https://localhost",
         "https://client-based.vercel.app",
         "https://app.spaceaeon.online",
         "https://hm.spaceaeon.online",
