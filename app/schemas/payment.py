@@ -38,7 +38,10 @@ class PaymentRead(PaymentBase):
     id: uuid.UUID
     status: Literal["pending", "success", "failed", "refunded"]
     transaction_ref: str | None = None
-    gateway_response: dict | None = None
+    gateway_response: dict | None = Field(
+        default=None,
+        json_schema_extra={"example": {}},
+    )
     # Null until the payment succeeds.
     paid_at: datetime | None = None
     created_at: datetime
