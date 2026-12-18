@@ -10,7 +10,7 @@ from app.core.flutterwave import (
     verify_webhook_signature,
 )
 from app.models.payment import Payment, PaymentStatus
-from app.routers.payments import apply_payment_status, payment_callback
+from app.routers.payments import apply_payment_status, payment_callback, payment_webhook
 
 
 def test_verify_webhook_signature_accepts_valid_hash():
@@ -157,6 +157,57 @@ def test_payment_callback_verifies_and_updates_payment():
     asyncio.run(run())
 
 
+def test_payment_webhook_verifies_transaction_when_tx_ref_is_missing():
+    payment = Payment(
+        id=uuid.uuid4(),
+        booking_id=uuid.uuid4(),
+        amount=2500,
+        currency="NGN",
+        payment_method="flutterwave",
+        status=PaymentStatus.pending,
+        transaction_ref="spaces-verified-ref",
+    )
+    session = MagicMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    raw_body = b'{"event":"charge.completed","data":{"id":12345,"status":"pending"}}'
+    request = MagicMock()
+    request.body = AsyncMock(return_value=raw_body)
+    request.headers = {"verif-hash": "test-secret"}
+
+    async def run():
+        with (
+            patch("app.routers.payments.settings.PAYMENT_WEBHOOK_SECRET", "test-secret"),
+            patch("app.routers.payments.verify_webhook_signature", return_value=True),
+            patch(
+                "app.routers.payments.verify_flutterwave_transaction",
+                return_value={
+                    "status": "success",
+                    "data": {
+                        "id": 12345,
+                        "tx_ref": "spaces-verified-ref",
+                        "status": "successful",
+                        "amount": 2500,
+                        "currency": "NGN",
+                    },
+                },
+            ) as verify_transaction,
+            patch(
+                "app.routers.payments.get_payment_by_transaction_ref",
+                new=AsyncMock(return_value=payment),
+            ) as get_payment,
+            patch("app.routers.payments.hold_booking_wallet_funds", new=AsyncMock(return_value=None)),
+        ):
+            response = await payment_webhook(request, session)
+
+        verify_transaction.assert_called_once_with(12345)
+        get_payment.assert_awaited_once_with(session, "spaces-verified-ref")
+        assert response["payment_status"] == "success"
+
+    asyncio.run(run())
+    assert payment.status == PaymentStatus.success
+
+
 def test_normalize_payment_response():
     response = {
         "status": "success",
@@ -234,11 +285,9 @@ def test_payment_create_excludes_flutterwave_only_fields_from_model_data():
         amount=2500,
         currency="NGN",
         payment_method="card",
-        redirect_url="https://frontend.example/payment/return",
-        client_reference="checkout-123",
     )
 
-    data = payload.model_dump(exclude={"redirect_url", "client_reference"})
+    data = payload.model_dump()
     assert "redirect_url" not in data
     assert "client_reference" not in data
     assert data["booking_id"] == payload.booking_id

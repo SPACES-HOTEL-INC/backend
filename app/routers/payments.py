@@ -155,19 +155,55 @@ async def payment_webhook(request: Request, session: AsyncSession = Depends(get_
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook signature")
 
     event_data = payload.get("data", {}) if isinstance(payload, dict) else {}
+    if not isinstance(event_data, dict):
+        event_data = {}
+
     tx_ref = event_data.get("tx_ref")
+    status_value = str(event_data.get("status", ""))
+    payment_payload = payload
     if not tx_ref:
-        logger.warning("Ignoring Flutterwave webhook without data.tx_ref")
-        return {"status": "ignored", "message": "No transaction reference in webhook payload"}
+        transaction_id = event_data.get("id") or event_data.get("transaction_id")
+        if not isinstance(transaction_id, (str, int)) or not str(transaction_id).strip():
+            event_name = payload.get("event", "unknown") if isinstance(payload, dict) else "unknown"
+            logger.warning(
+                "Ignoring Flutterwave webhook without a transaction reference or transaction id: event=%s data_keys=%s",
+                event_name,
+                sorted(event_data.keys()),
+            )
+            return {"status": "ignored", "message": "No transaction reference or id in webhook payload"}
+
+        try:
+            verification = verify_flutterwave_transaction(transaction_id)
+        except Exception as exc:
+            logger.exception("Could not verify Flutterwave webhook transaction id=%s", transaction_id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Flutterwave transaction verification failed",
+            ) from exc
+
+        verified_data = verification.get("data", {}) if isinstance(verification, dict) else {}
+        if not isinstance(verified_data, dict):
+            verified_data = {}
+        tx_ref = verified_data.get("tx_ref")
+        if not tx_ref:
+            logger.warning(
+                "Ignoring Flutterwave webhook: transaction verification returned no tx_ref for id=%s",
+                transaction_id,
+            )
+            return {"status": "ignored", "message": "Verified transaction has no transaction reference"}
+
+        # Use the provider's verified status and payload, not the unverified
+        # status in the webhook event, when the event omitted its own tx_ref.
+        status_value = str(verified_data.get("status", ""))
+        payment_payload = verification
 
     payment = await get_payment_by_transaction_ref(session, tx_ref)
     if not payment:
         logger.warning("Ignoring Flutterwave webhook: no payment matches tx_ref=%s", tx_ref)
         return {"status": "ignored", "message": "Payment not found for transaction reference"}
 
-    status_value = str(event_data.get("status", ""))
     previous_status = payment.status.value
-    await apply_payment_status(session, payment, status_value, payload)
+    await apply_payment_status(session, payment, status_value, payment_payload)
     logger.info(
         "Processed Flutterwave webhook: payment_id=%s tx_ref=%s gateway_status=%s local_status=%s previous_status=%s",
         payment.id,
