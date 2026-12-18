@@ -71,9 +71,8 @@ class BookingUpdate(BaseModel):
 
 
 class BookingCheckIn(BaseModel):
-    """Guest arrival validation using the booking and SPC code sent to the guest."""
+    """Guest arrival validation using the SPC code sent to the guest."""
 
-    booking_id: uuid.UUID = Field(..., description="Booking to check in.")
     spc_code: str = Field(..., min_length=4, max_length=32)
 
 

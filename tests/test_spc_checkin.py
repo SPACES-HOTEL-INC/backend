@@ -47,9 +47,8 @@ def test_host_booking_response_excludes_spc_and_exposes_payment_status():
     assert dumped["payment_status"] == "success"
 
 
-def test_check_in_request_requires_booking_id_and_spc_code():
-    booking_id = uuid.uuid4()
-    payload = BookingCheckIn(booking_id=booking_id, spc_code="SPC-AB12")
+def test_check_in_request_only_requires_spc_code():
+    payload = BookingCheckIn(spc_code="SPC-AB12")
 
-    assert payload.booking_id == booking_id
     assert payload.spc_code == "SPC-AB12"
+    assert set(BookingCheckIn.model_fields) == {"spc_code"}

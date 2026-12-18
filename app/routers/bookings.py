@@ -101,9 +101,6 @@ async def check_in_booking_endpoint(
     session: AsyncSession = Depends(get_async_session)
 ):
     """Validate a booking ID and guest SPC code, then check the guest in."""
-    if payload.booking_id != booking_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Booking ID in the request body does not match the URL booking ID.")
-
     booking = await get_booking_by_id(session, booking_id)
     if not booking:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
