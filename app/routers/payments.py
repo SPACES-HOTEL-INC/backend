@@ -24,6 +24,7 @@ from ..core.flutterwave import (
     make_tx_ref,
     normalize_payment_response,
     verify_flutterwave_transaction,
+    verify_flutterwave_transaction_by_reference,
     verify_webhook_signature,
 )
 from ..crud.booking import (
@@ -263,7 +264,7 @@ async def apply_payment_status(session: AsyncSession, payment: Payment, status_v
 @router.post("/{payment_id}/verify", response_model=PaymentRead)
 async def verify_payment_status(
     payment_id: uuid.UUID,
-    transaction_id: str = Query(..., min_length=1),
+    transaction_id: str | None = Query(default=None, min_length=1),
     user=Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
@@ -276,17 +277,37 @@ async def verify_payment_status(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     try:
-        result = verify_flutterwave_transaction(transaction_id)
+        if transaction_id:
+            result = verify_flutterwave_transaction(transaction_id)
+        elif payment.transaction_ref:
+            result = verify_flutterwave_transaction_by_reference(payment.transaction_ref)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Payment has no transaction reference to verify",
+            )
+    except HTTPException:
+        raise
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Flutterwave verification failed: {exc}") from exc
 
     data = result.get("data", {}) if isinstance(result, dict) else {}
-    if data:
-        data_tx_ref = data.get("tx_ref")
-        if payment.transaction_ref and data_tx_ref and data_tx_ref != payment.transaction_ref:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Transaction reference mismatch")
+    if not isinstance(data, dict) or not data:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Flutterwave returned no transaction details")
+
+    data_tx_ref = data.get("tx_ref")
+    if not payment.transaction_ref or data_tx_ref != payment.transaction_ref:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Transaction reference mismatch")
+
+    data_currency = data.get("currency")
+    if data_currency and str(data_currency).upper() != payment.currency.upper():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Payment currency mismatch")
+
+    data_amount = data.get("amount")
+    if data_amount is not None and Decimal(str(data_amount)) < payment.amount:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Verified payment amount is less than the booking total")
 
     return await apply_payment_status(session, payment, str(data.get("status", "")), result)
 

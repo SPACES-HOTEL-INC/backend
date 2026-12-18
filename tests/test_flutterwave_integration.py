@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.core.flutterwave import (
@@ -10,7 +11,12 @@ from app.core.flutterwave import (
     verify_webhook_signature,
 )
 from app.models.payment import Payment, PaymentStatus
-from app.routers.payments import apply_payment_status, payment_callback, payment_webhook
+from app.routers.payments import (
+    apply_payment_status,
+    payment_callback,
+    payment_webhook,
+    verify_payment_status,
+)
 
 
 def test_verify_webhook_signature_accepts_valid_hash():
@@ -206,6 +212,48 @@ def test_payment_webhook_verifies_transaction_when_tx_ref_is_missing():
 
     asyncio.run(run())
     assert payment.status == PaymentStatus.success
+
+
+def test_verify_payment_status_uses_transaction_reference_when_id_is_missing():
+    payment = Payment(
+        id=uuid.uuid4(),
+        booking_id=uuid.uuid4(),
+        amount=2500,
+        currency="NGN",
+        payment_method="flutterwave",
+        status=PaymentStatus.pending,
+        transaction_ref="spaces-verify-by-reference",
+    )
+    user = SimpleNamespace(id=uuid.uuid4(), role="consumer")
+    booking = SimpleNamespace(user_id=user.id)
+    session = MagicMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+
+    async def run():
+        with (
+            patch("app.routers.payments.get_payment_by_id", new=AsyncMock(return_value=payment)),
+            patch("app.routers.payments.get_booking_by_id", new=AsyncMock(return_value=booking)),
+            patch(
+                "app.routers.payments.verify_flutterwave_transaction_by_reference",
+                return_value={
+                    "status": "success",
+                    "data": {
+                        "tx_ref": "spaces-verify-by-reference",
+                        "status": "successful",
+                        "amount": 2500,
+                        "currency": "NGN",
+                    },
+                },
+            ) as verify_by_reference,
+            patch("app.routers.payments.hold_booking_wallet_funds", new=AsyncMock(return_value=None)),
+        ):
+            result = await verify_payment_status(payment.id, None, user, session)
+
+        verify_by_reference.assert_called_once_with("spaces-verify-by-reference")
+        assert result.status == PaymentStatus.success
+
+    asyncio.run(run())
 
 
 def test_normalize_payment_response():

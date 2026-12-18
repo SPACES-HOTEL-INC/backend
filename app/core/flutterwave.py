@@ -121,6 +121,26 @@ def verify_flutterwave_transaction(transaction_id: str | int) -> dict[str, Any]:
     return response.json()
 
 
+def verify_flutterwave_transaction_by_reference(tx_ref: str) -> dict[str, Any]:
+    """Verify a Flutterwave transaction when its numeric ID is unavailable."""
+    if not settings.FLW_SECRET_KEY:
+        raise RuntimeError("FLW_SECRET_KEY is not configured")
+
+    base_url = settings.FLW_BASE_URL.rstrip("/")
+    headers = {
+        "Authorization": f"Bearer {settings.FLW_SECRET_KEY}",
+        "Accept": "application/json",
+    }
+    response = httpx.get(
+        f"{base_url}/transactions/verify_by_reference",
+        params={"tx_ref": tx_ref},
+        headers=headers,
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
 def normalize_payment_response(response: dict[str, Any], *, payment_method: str = "flutterwave") -> dict[str, Any]:
     """Return provider response plus predictable checkout/transfer aliases."""
     normalized = dict(response)
