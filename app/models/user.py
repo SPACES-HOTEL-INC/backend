@@ -6,11 +6,12 @@ a consumer on the same account.
 """
 
 import uuid
+from decimal import Decimal
 from enum import Enum as PyEnum
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, JSON, Numeric, String, TypeDecorator
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum, UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..database import Base
 
@@ -116,13 +117,13 @@ class User(Base):
 
     __tablename__ = "users"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     # Unique and indexed because every login and OTP lookup goes through it.
-    email = Column(String, unique=True, index=True, nullable=False)
+    email: Mapped[str] = mapped_column(String, unique=True, index=True, nullable=False)
     # bcrypt hash. The plaintext password is never stored.
     hashed_password = Column(String, nullable=False)
 
-    full_name = Column(String, nullable=True)
+    full_name: Mapped[str | None] = mapped_column(String, nullable=True)
     phone_number = Column(String, nullable=True)
     # Named `_role` because `role` is the property below; the column is called
     # "role" in the database.
@@ -154,7 +155,7 @@ class User(Base):
     otp_expires_at = Column(DateTime(timezone=True), nullable=True)
 
     # Wallet balance of the user
-    wallet_balance = Column(Numeric(12, 2), nullable=False, default=0, server_default="0")
+    wallet_balance: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=0, server_default="0")
 
     @property
     def role(self) -> UserRole:

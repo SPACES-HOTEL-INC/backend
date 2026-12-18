@@ -5,10 +5,10 @@ callback signature before updating the local payment record.
 """
 
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
-import secrets
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
@@ -36,22 +36,20 @@ from ..crud.payment import (
     get_payment_by_id,
     get_payment_by_transaction_ref,
     list_payments_for_guest,
-    update_payment,
 )
 from ..database import get_async_session
-from ..models.payment import Payment, PaymentStatus, PaymentMethod
+from ..models.payment import Payment, PaymentStatus
 from ..models.wallet import WalletTransaction, WalletTransactionType, WalletTransactionStatus
-from ..models.property import Property
-from ..models.booking import BookingStatus
 from ..models.user import User
 from ..schemas.payment import (
-    PaymentCreate, PaymentRead, PaymentUpdate,
+    PaymentCreate, PaymentRead,
     WalletFundRequest, WalletPayRequest, WalletBalanceRead, WalletTransactionRead,
 )
 from ..core.email import send_booking_email
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 callback_router = APIRouter(tags=["payments"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/initiate", response_model=PaymentRead, status_code=status.HTTP_201_CREATED)
@@ -159,21 +157,30 @@ async def payment_webhook(request: Request, session: AsyncSession = Depends(get_
     event_data = payload.get("data", {}) if isinstance(payload, dict) else {}
     tx_ref = event_data.get("tx_ref")
     if not tx_ref:
+        logger.warning("Ignoring Flutterwave webhook without data.tx_ref")
         return {"status": "ignored", "message": "No transaction reference in webhook payload"}
 
     payment = await get_payment_by_transaction_ref(session, tx_ref)
     if not payment:
+        logger.warning("Ignoring Flutterwave webhook: no payment matches tx_ref=%s", tx_ref)
         return {"status": "ignored", "message": "Payment not found for transaction reference"}
 
     status_value = str(event_data.get("status", ""))
-    amount = event_data.get("amount")
-    currency = event_data.get("currency")
-    await apply_payment_status(session, payment, status_value, payload, amount, currency)
+    previous_status = payment.status.value
+    await apply_payment_status(session, payment, status_value, payload)
+    logger.info(
+        "Processed Flutterwave webhook: payment_id=%s tx_ref=%s gateway_status=%s local_status=%s previous_status=%s",
+        payment.id,
+        tx_ref,
+        status_value or "<missing>",
+        payment.status.value,
+        previous_status,
+    )
 
     return {"status": "ok", "payment_id": str(payment.id), "payment_status": payment.status.value}
 
 
-async def apply_payment_status(session: AsyncSession, payment: Payment, status_value: str, payload: dict, amount: str | None = None, currency: str | None = None) -> Payment:
+async def apply_payment_status(session: AsyncSession, payment: Payment, status_value: str, payload: dict) -> Payment:
     """Apply a gateway status once; repeated callbacks must not duplicate wallet holds."""
     normalized = str(status_value).lower()
 
@@ -284,9 +291,7 @@ async def payment_callback(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Transaction reference mismatch")
 
     verified_status = str(data.get("status") or status_value or "")
-    amount = data.get("amount")
-    currency = data.get("currency")
-    await apply_payment_status(session, payment, verified_status, result, amount, currency)
+    await apply_payment_status(session, payment, verified_status, result)
     return {"status": "ok", "payment_id": str(payment.id), "payment_status": payment.status.value}
 
 
@@ -335,12 +340,10 @@ async def fund_wallet(payload: WalletFundRequest, user=Depends(get_current_user)
         amount=amount,
         balance_before=before,
         balance_after=after,
-        currency="NGN",
         status=WalletTransactionStatus.success,
         transaction_type=WalletTransactionType.credit,
         reference=reference,
         created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
     )
     session.add(wallet_transaction)
 
@@ -359,11 +362,12 @@ async def pay_with_wallet(payload: WalletPayRequest, user=Depends(get_current_us
     if not booking or str(booking.user_id) != str(user.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found or not authorized")
 
-    amount = Decimal(str(payload.amount)).quantize(Decimal("0.01"))
+    if booking.total_price is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Booking has no payable total")
+
+    amount = Decimal(str(booking.total_price)).quantize(Decimal("0.01"))
     if amount <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment amount must be greater than zero")
-    if amount != Decimal(str(booking.total_price)).quantize(Decimal("0.01")):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment amount must match the booking total")
 
     result = await session.execute(select(User).where(User.id == user.id).with_for_update())
     wallet_user = result.scalar_one_or_none()
@@ -373,14 +377,14 @@ async def pay_with_wallet(payload: WalletPayRequest, user=Depends(get_current_us
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient wallet balance")
 
     payment = await create_payment(session, PaymentCreate(
-        amount=amount,
+        amount=float(amount),
         currency="NGN",
-        payment_method=PaymentMethod.wallet,
+        payment_method="wallet",
         booking_id=payload.booking_id,
-        user_id=user.id,
-        status=PaymentStatus.success,
-        paid_at=datetime.now(timezone.utc),
     ))
+    payment.status = PaymentStatus.success
+    payment.paid_at = datetime.now(timezone.utc)
+    session.add(payment)
     await send_booking_email(
         user.email,
         booking_id=str(payment.booking_id),
@@ -395,12 +399,10 @@ async def pay_with_wallet(payload: WalletPayRequest, user=Depends(get_current_us
         amount=-amount,
         balance_before=wallet_user.wallet_balance,
         balance_after=wallet_user.wallet_balance - amount,
-        currency="NGN",
         status=WalletTransactionStatus.success,
         transaction_type=WalletTransactionType.debit,
         reference=f"BOOKING-{payment.id}",
         created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
     )
     session.add(wallet_transaction)
 

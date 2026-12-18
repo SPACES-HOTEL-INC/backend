@@ -2,12 +2,13 @@
 
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from enum import Enum as PyEnum
 
 from sqlalchemy import Column, DateTime, Enum as SQLEnum, ForeignKey, Numeric, String, func, inspect
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
-from sqlalchemy.orm.attributes import NO_VALUE
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm.base import NO_VALUE
 
 from ..database import Base
 
@@ -35,7 +36,7 @@ class Booking(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     # The room reserved, and the guest who reserved it.
     room_id = Column(UUID(as_uuid=True), ForeignKey("rooms.id"), nullable=False)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     status = Column(
         # native_enum=False stores this as VARCHAR + a CHECK constraint rather
         # than a Postgres enum, so adding a status does not need a type migration.
@@ -52,10 +53,10 @@ class Booking(Base):
     check_in = Column(DateTime(timezone=True), nullable=True)
     check_out = Column(DateTime(timezone=True), nullable=True)
     # Hotel staff verify the guest with an SPC code when they arrive.
-    spc_code = Column(String(32), nullable=True, unique=True)
+    spc_code: Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True)
     checked_in_at = Column(DateTime(timezone=True), nullable=True)
     # Priced at creation time so later rate changes do not alter past bookings.
-    total_price = Column(Numeric(10, 2), nullable=True)
+    total_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     # Database-side default as well, so rows created outside the app still get one.
     created_at = Column(
         DateTime(timezone=True),
@@ -118,4 +119,4 @@ class Booking(Base):
                 return None
             payment_obj = payments[0]
         status = getattr(payment_obj, "status", None)
-        return status.value if hasattr(status, "value") else status
+        return getattr(status, "value", status)
