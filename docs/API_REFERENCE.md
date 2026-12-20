@@ -128,6 +128,11 @@ Authorization: Bearer <access_token>
   - Body: `PaymentCreate` { "booking_id", "amount", "payment_method" }
   - Behavior: creates payment record tied to a booking
 
+- POST /wallet/fund
+  - Auth: required — consumer role only
+  - Body: `WalletFundRequest` { "amount", "currency" (NGN), "payment_method" }
+  - Behavior: starts a Flutterwave checkout and returns a pending wallet transaction with gateway checkout details; wallet balance is credited only after Flutterwave transaction verification
+
 - GET /mine
   - Auth: required — lists payments initiated by the current guest
 

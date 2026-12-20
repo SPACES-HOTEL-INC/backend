@@ -23,6 +23,7 @@ class WalletTransactionType(str, enum.Enum):
 
 
 class WalletTransactionStatus(str, enum.Enum):
+    pending = "pending"
     success = "success"
     failed = "failed"
 
@@ -36,6 +37,7 @@ class WalletTransaction(Base):
     transaction_type: Mapped[WalletTransactionType] = mapped_column(Enum(WalletTransactionType), nullable=False)
     status: Mapped[WalletTransactionStatus] = mapped_column(Enum(WalletTransactionStatus), nullable=False, default=WalletTransactionStatus.success)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), nullable=False, default="NGN", server_default="NGN")
     balance_before: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     balance_after: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     reference: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)

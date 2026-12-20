@@ -51,10 +51,11 @@ class PaymentRead(PaymentBase):
 
 
 class WalletFundRequest(BaseModel):
-    """Credit the signed-in consumer's SpaceAeon wallet."""
+    """Start a gateway checkout to fund the signed-in consumer's wallet."""
 
     amount: PositiveFloat
     currency: str = Field(default="NGN", max_length=16)
+    payment_method: Literal["card", "bank_transfer", "ussd", "paystack", "flutterwave"] = "card"
     reference: str | None = Field(default=None, max_length=255)
 
 
@@ -73,12 +74,14 @@ class WalletTransactionRead(BaseModel):
     id: uuid.UUID
     booking_id: uuid.UUID | None = None
     transaction_type: Literal["credit", "debit", "refund"]
-    status: Literal["success", "failed"]
+    status: Literal["pending", "success", "failed"]
     amount: float
+    currency: str = "NGN"
     balance_before: float
     balance_after: float
     reference: str
     description: str | None = None
+    gateway_response: dict | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

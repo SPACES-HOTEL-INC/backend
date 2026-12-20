@@ -45,7 +45,7 @@ def build_checkout_payload(
     currency: str,
     email: str,
     tx_ref: str,
-    booking_id: str,
+    booking_id: str | None = None,
     user_id: str,
     payment_options: str = "card",
     redirect_url: str | None = None,
@@ -58,10 +58,9 @@ def build_checkout_payload(
     if amount_value.is_integer():
         amount_value = int(amount_value)
 
-    meta = {
-        "booking_id": str(booking_id),
-        "user_id": str(user_id),
-    }
+    meta = {"user_id": str(user_id)}
+    if booking_id:
+        meta["booking_id"] = str(booking_id)
     if client_reference:
         meta["client_reference"] = client_reference
 
@@ -76,7 +75,7 @@ def build_checkout_payload(
             "name": customer_name or email,
         },
         "customizations": {
-            "title": "Spaces booking payment",
+            "title": "Spaces wallet funding" if description == "Wallet funding" else "Spaces booking payment",
             "description": description,
             "logo": "https://example.com/logo.png",
         },

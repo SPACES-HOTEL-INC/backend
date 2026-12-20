@@ -41,7 +41,7 @@ from ..crud.payment import (
 from ..database import get_async_session
 from ..models.payment import Payment, PaymentStatus
 from ..models.wallet import WalletTransaction, WalletTransactionType, WalletTransactionStatus
-from ..models.user import User
+from ..models.user import User, UserRole
 from ..schemas.payment import (
     PaymentCreate, PaymentRead,
     WalletFundRequest, WalletPayRequest, WalletBalanceRead, WalletTransactionRead,
@@ -198,6 +198,20 @@ async def payment_webhook(request: Request, session: AsyncSession = Depends(get_
         status_value = str(verified_data.get("status", ""))
         payment_payload = verification
 
+    wallet_transaction = None
+    if str(tx_ref).startswith("wallet-"):
+        wallet_transaction = await get_wallet_transaction_by_reference(session, str(tx_ref))
+    if wallet_transaction:
+        try:
+            verification = verify_flutterwave_transaction_by_reference(str(tx_ref))
+        except Exception as exc:
+            logger.exception("Could not verify wallet funding transaction tx_ref=%s", tx_ref)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Flutterwave transaction verification failed",
+            ) from exc
+        return await verify_and_apply_wallet_funding(session, wallet_transaction, verification)
+
     payment = await get_payment_by_transaction_ref(session, tx_ref)
     if not payment:
         logger.warning("Ignoring Flutterwave webhook: no payment matches tx_ref=%s", tx_ref)
@@ -259,6 +273,85 @@ async def apply_payment_status(session: AsyncSession, payment: Payment, status_v
     await session.commit()
     await session.refresh(payment)
     return payment
+
+
+async def get_wallet_transaction_by_reference(
+    session: AsyncSession,
+    reference: str,
+) -> WalletTransaction | None:
+    """Find and lock a wallet funding ledger entry by its provider reference."""
+    result = await session.execute(
+        select(WalletTransaction)
+        .where(WalletTransaction.reference == reference)
+        .with_for_update()
+    )
+    return result.scalar_one_or_none()
+
+
+async def verify_and_apply_wallet_funding(
+    session: AsyncSession,
+    wallet_transaction: WalletTransaction,
+    verification: dict,
+) -> WalletTransaction:
+    """Validate Flutterwave's transaction details, then apply the wallet credit once."""
+    data = verification.get("data", {}) if isinstance(verification, dict) else {}
+    if not isinstance(data, dict) or not data:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Flutterwave returned no transaction details",
+        )
+    if data.get("tx_ref") != wallet_transaction.reference:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Transaction reference mismatch")
+
+    data_currency = data.get("currency")
+    if not data_currency or str(data_currency).upper() != wallet_transaction.currency.upper():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Wallet funding currency mismatch")
+
+    data_amount = data.get("amount")
+    if data_amount is None or Decimal(str(data_amount)) < wallet_transaction.amount:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Verified payment amount is less than the funding amount")
+
+    return await apply_wallet_funding_status(
+        session,
+        wallet_transaction,
+        str(data.get("status", "")),
+        verification,
+    )
+
+
+async def apply_wallet_funding_status(
+    session: AsyncSession,
+    wallet_transaction: WalletTransaction,
+    status_value: str,
+    payload: dict,
+) -> WalletTransaction:
+    """Apply a verified wallet-funding result without duplicating a credit."""
+    normalized = str(status_value).lower()
+    if normalized in {"successful", "success", "completed", "paid"}:
+        if wallet_transaction.status != WalletTransactionStatus.success:
+            result = await session.execute(
+                select(User).where(User.id == wallet_transaction.user_id).with_for_update()
+            )
+            wallet_user = result.scalar_one_or_none()
+            if wallet_user is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet owner not found")
+
+            before = Decimal(str(wallet_user.wallet_balance or 0)).quantize(Decimal("0.01"))
+            amount = Decimal(str(wallet_transaction.amount)).quantize(Decimal("0.01"))
+            wallet_user.wallet_balance = before + amount
+            wallet_transaction.balance_before = before
+            wallet_transaction.balance_after = before + amount
+            wallet_transaction.status = WalletTransactionStatus.success
+            session.add(wallet_user)
+    elif normalized in {"failed", "failure", "cancelled", "canceled"}:
+        if wallet_transaction.status != WalletTransactionStatus.success:
+            wallet_transaction.status = WalletTransactionStatus.failed
+
+    wallet_transaction.gateway_response = payload
+    session.add(wallet_transaction)
+    await session.commit()
+    await session.refresh(wallet_transaction)
+    return wallet_transaction
 
 
 @router.post("/{payment_id}/verify", response_model=PaymentRead)
@@ -331,6 +424,23 @@ async def payment_callback(
     if not transaction_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing transaction_id")
 
+    wallet_transaction = None
+    if tx_ref.startswith("wallet-"):
+        wallet_transaction = await get_wallet_transaction_by_reference(session, tx_ref)
+    if wallet_transaction:
+        try:
+            result = verify_flutterwave_transaction(transaction_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Flutterwave verification failed: {exc}") from exc
+        wallet_transaction = await verify_and_apply_wallet_funding(session, wallet_transaction, result)
+        return {
+            "status": "ok",
+            "wallet_transaction_id": str(wallet_transaction.id),
+            "wallet_transaction_status": wallet_transaction.status.value,
+        }
+
     payment = await get_payment_by_transaction_ref(session, tx_ref)
     if not payment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
@@ -372,16 +482,22 @@ async def list_wallet_transactions(user=Depends(get_current_user), session: Asyn
 
 
 @router.post("/wallet/fund", response_model=WalletTransactionRead, status_code=status.HTTP_201_CREATED)
-async def fund_wallet(payload: WalletFundRequest, user=Depends(get_current_user), session: AsyncSession = Depends(get_async_session)):
-    """Credit wallet funds.
+async def fund_wallet(
+    payload: WalletFundRequest,
+    request: Request,
+    user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Start a Flutterwave checkout; only a verified payment credits the wallet."""
+    if not user.has_role(UserRole.CONSUMER):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only consumers can fund a wallet")
 
-    This direct credit endpoint is a controlled wallet-funding entry point. In production,
-    callers should only receive a successful credit after a verified gateway callback; existing
-    gateway payment logic remains unchanged.
-    """
     amount = Decimal(str(payload.amount)).quantize(Decimal("0.01"))
     if amount <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Funding amount must be greater than zero")
+    currency = payload.currency.upper()
+    if currency != "NGN":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Wallet funding is only supported in NGN")
 
     result = await session.execute(select(User).where(User.id == user.id).with_for_update())
     wallet_user = result.scalar_one_or_none()
@@ -389,24 +505,75 @@ async def fund_wallet(payload: WalletFundRequest, user=Depends(get_current_user)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     before = Decimal(str(wallet_user.wallet_balance or 0)).quantize(Decimal("0.01"))
-    after = before + amount
-    reference = payload.reference or f"WALLET-FUND-{uuid.uuid4()}"
+    tx_ref = make_tx_ref("wallet")
     wallet_transaction = WalletTransaction(
         id=uuid.uuid4(),
         user_id=user.id,
         amount=amount,
+        currency=currency,
         balance_before=before,
-        balance_after=after,
-        status=WalletTransactionStatus.success,
+        balance_after=before,
+        status=WalletTransactionStatus.pending,
         transaction_type=WalletTransactionType.credit,
-        reference=reference,
+        reference=tx_ref,
+        description="Wallet funding",
         created_at=datetime.now(timezone.utc),
     )
     session.add(wallet_transaction)
+    await session.commit()
+    await session.refresh(wallet_transaction)
 
-    wallet_user.wallet_balance = after
-    session.add(wallet_user)
+    redirect_url = settings.PAYMENT_REDIRECT_URL or os.getenv("PAYMENT_REDIRECT_URL")
+    if not redirect_url:
+        forwarded_proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+        forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+        public_host = forwarded_host or request.url.netloc
+        redirect_url = f"{forwarded_proto}://{public_host}/payment/callback"
+    payment_options_by_method = {
+        "card": "card",
+        "bank_transfer": "account",
+        "ussd": "ussd",
+        "paystack": "card",
+        "flutterwave": "card,account,ussd",
+    }
+    checkout_payload = build_checkout_payload(
+        amount=amount,
+        currency=currency,
+        email=user.email,
+        tx_ref=tx_ref,
+        user_id=str(user.id),
+        payment_options=payment_options_by_method[payload.payment_method],
+        redirect_url=redirect_url,
+        customer_name=user.full_name or user.email,
+        description="Wallet funding",
+        client_reference=payload.reference,
+    )
+    try:
+        gateway_response = create_flutterwave_payment(checkout_payload)
+    except RuntimeError as exc:
+        wallet_transaction.status = WalletTransactionStatus.failed
+        wallet_transaction.gateway_response = {"error": str(exc)}
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except Exception as exc:  # pragma: no cover - network failure path
+        wallet_transaction.status = WalletTransactionStatus.failed
+        wallet_transaction.gateway_response = {"error": str(exc)}
+        await session.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Flutterwave payment initialization failed: {exc}") from exc
 
+    if gateway_response.get("status") != "success":
+        wallet_transaction.status = WalletTransactionStatus.failed
+        wallet_transaction.gateway_response = gateway_response
+        await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=gateway_response.get("message", "Flutterwave rejected the payment initialization"),
+        )
+
+    wallet_transaction.gateway_response = normalize_payment_response(
+        gateway_response,
+        payment_method=payload.payment_method,
+    )
     await session.commit()
     await session.refresh(wallet_transaction)
     return wallet_transaction
