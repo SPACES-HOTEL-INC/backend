@@ -5,8 +5,11 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+
 from app.core.flutterwave import (
     build_checkout_payload,
+    create_flutterwave_payment,
     normalize_payment_response,
     verify_webhook_signature,
 )
@@ -43,6 +46,31 @@ def test_build_checkout_payload_includes_booking_and_reference():
     assert payload["tx_ref"] == "spaces-123"
     assert payload["customer"]["email"] == "guest@example.com"
     assert payload["meta"]["booking_id"] == "b6a7c5a2-7b90-4d94-90b1-23a7b23ff2bd"
+
+
+def test_flutterwave_cloudflare_error_is_reported_without_html_body():
+    response = httpx.Response(
+        403,
+        headers={"content-type": "text/html", "cf-ray": "test-ray-123"},
+        text="<html><title>Cloudflare</title><body>Sorry, you have been blocked</body></html>",
+        request=httpx.Request("POST", "https://api.flutterwave.com/v3/payments"),
+    )
+
+    with (
+        patch("app.core.flutterwave.settings.FLW_SECRET_KEY", "test-secret"),
+        patch("app.core.flutterwave.settings.FLW_BASE_URL", "https://api.flutterwave.com/v3"),
+        patch("app.core.flutterwave.httpx.post", return_value=response),
+    ):
+        try:
+            create_flutterwave_payment({"amount": 500})
+        except RuntimeError as exc:
+            message = str(exc)
+        else:
+            raise AssertionError("Expected Flutterwave's HTTP error to be raised")
+
+    assert "blocked by Cloudflare" in message
+    assert "test-ray-123" in message
+    assert "<html>" not in message
 
 
 def test_verify_webhook_signature_accepts_flutterwave_verif_hash():

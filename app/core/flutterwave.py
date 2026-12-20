@@ -99,8 +99,28 @@ def create_flutterwave_payment(payload: dict[str, Any]) -> dict[str, Any]:
         response = httpx.post(f"{base_url}/payments", json=payload, headers=headers, timeout=30)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        detail = exc.response.text
-        raise RuntimeError(f"Flutterwave rejected the payment request: {detail or exc}") from exc
+        failed_response = exc.response
+        response_text = failed_response.text
+        content_type = failed_response.headers.get("content-type", "").lower()
+        cloudflare_ray = failed_response.headers.get("cf-ray")
+        if cloudflare_ray or "cloudflare" in response_text.lower():
+            detail = (
+                "The request was blocked by Cloudflare. Confirm FLW_BASE_URL is "
+                "https://api.flutterwave.com/v3; if it is, contact Flutterwave support "
+                "with the Cloudflare Ray ID"
+            )
+            if cloudflare_ray:
+                detail += f" {cloudflare_ray}"
+        elif "json" in content_type:
+            try:
+                body = failed_response.json()
+            except ValueError:
+                body = {}
+            detail = body.get("message") if isinstance(body, dict) else None
+            detail = detail or f"HTTP {failed_response.status_code} from the payment gateway"
+        else:
+            detail = f"HTTP {failed_response.status_code} from the payment gateway"
+        raise RuntimeError(f"Flutterwave rejected the payment request: {detail}") from exc
     return response.json()
 
 
