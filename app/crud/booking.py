@@ -23,6 +23,7 @@ from ..models.booking import Booking, BookingStatus
 from ..models.room import Room
 from ..schemas.booking import BookingCreate, BookingUpdate
 from ..models.user import User
+from .room_unavailability import ensure_room_capacity
 
 
 def generate_spc_code() -> str:
@@ -65,14 +66,8 @@ async def create_booking(session: AsyncSession, booking: BookingCreate, user_id:
     if not room:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The requested room does not exist.")
 
-    # Reject the booking if the room is already taken for any overlapping night.
-    conflicts = await get_conflicting_bookings(session, booking.room_id, check_in, check_out)
-    inventory = max(int(room.inventory or 1), 1)
-    if len(conflicts) >= inventory:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="No rooms of this type are available for the selected dates.",
-        )
+    # Include staff blocks (e.g. walk-ins) and calculate peak nightly occupancy.
+    await ensure_room_capacity(session, room, check_in, check_out)
 
     # Price server-side when the client did not supply one, so a guest cannot
     # book a stay at an arbitrary amount.

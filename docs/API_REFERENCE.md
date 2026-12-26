@@ -96,6 +96,19 @@ Authorization: Bearer <access_token>
   - Content-Type: `multipart/form-data` with `title`, `description`, `price_per_night`, `property_id`, and `images` files
   - Requirements: between 3 and 7 images
 
+- POST /{room_id}/unavailability
+  - Auth: `require_host` (hotel owners, admins, and assigned receptionists)
+  - Body: `{ "check_in_date", "check_out_date", "quantity" }`; `quantity` defaults to 1
+  - Behavior: records the selected room units as `booked` for the half-open date range; rejects allocations that exceed remaining inventory after existing reservations and blocks
+
+- GET /{room_id}/unavailability
+  - Auth: `require_host`
+  - Response: staff-created booked blocks for that room
+
+- DELETE /{room_id}/unavailability/{block_id}
+  - Auth: `require_host`
+  - Behavior: removes a block and releases its units for future bookings
+
 ---
 
 ## /api/v1/bookings

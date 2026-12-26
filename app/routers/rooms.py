@@ -14,10 +14,16 @@ from ..core.cloudinary import upload_image_to_cloudinary
 from ..core.dependencies import get_current_user, require_host
 from ..crud.property import get_property_by_id, list_host_properties
 from ..crud.room import create_room as crud_create_room, delete_room, get_room_by_id, get_rooms_for_property, room_has_active_bookings
+from ..crud.room_unavailability import (
+    create_room_unavailability,
+    delete_room_unavailability,
+    list_room_unavailabilities,
+)
 from ..database import get_async_session
 from ..models.room import Room
 from ..models.property import Property
 from ..schemas.room import RoomCreate, RoomResponse
+from ..schemas.room_unavailability import RoomUnavailabilityCreate, RoomUnavailabilityRead
 
 router = APIRouter(prefix="/api/v1/rooms", tags=["rooms"])
 
@@ -153,6 +159,68 @@ async def list_room_with_files(
     return await crud_create_room(
         session=session, room_data=validated_payload, property_id=property_id
     )
+
+
+@router.post(
+    "/{room_id}/unavailability",
+    response_model=RoomUnavailabilityRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def block_room_inventory(
+    room_id: uuid.UUID,
+    block_in: RoomUnavailabilityCreate,
+    user=Depends(require_host),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Mark one or more units booked for a date range, e.g. for a walk-in."""
+    room = await get_room_by_id(session, room_id)
+    if room is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    await _verify_property_ownership(uuid.UUID(str(room.property_id)), user, session)
+    return await create_room_unavailability(
+        session=session,
+        room_id=room_id,
+        created_by=user.id,
+        check_in_date=block_in.check_in_date,
+        check_out_date=block_in.check_out_date,
+        quantity=block_in.quantity,
+    )
+
+
+@router.get(
+    "/{room_id}/unavailability",
+    response_model=list[RoomUnavailabilityRead],
+)
+async def get_room_inventory_blocks(
+    room_id: uuid.UUID,
+    user=Depends(require_host),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """List staff-created booked blocks for a room."""
+    room = await get_room_by_id(session, room_id)
+    if room is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    await _verify_property_ownership(uuid.UUID(str(room.property_id)), user, session)
+    return await list_room_unavailabilities(session, room_id)
+
+
+@router.delete(
+    "/{room_id}/unavailability/{block_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def unblock_room_inventory(
+    room_id: uuid.UUID,
+    block_id: uuid.UUID,
+    user=Depends(require_host),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Remove a staff-created block and release its inventory."""
+    room = await get_room_by_id(session, room_id)
+    if room is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    await _verify_property_ownership(uuid.UUID(str(room.property_id)), user, session)
+    await delete_room_unavailability(session, room_id, block_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete(

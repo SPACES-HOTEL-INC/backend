@@ -12,3 +12,4 @@ from .payment import Payment
 from .review import Review
 from .chat import Conversation, ChatMessage
 from .wallet import WalletTransaction
+from .room_unavailability import RoomUnavailability
