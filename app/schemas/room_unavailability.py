@@ -30,3 +30,15 @@ class RoomUnavailabilityRead(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class UnavailablePeriodRead(BaseModel):
+    """A sold-out half-open date range; checkout date is not included."""
+
+    check_in_date: date
+    check_out_date: date
+
+
+class RoomUnavailableDatesRead(BaseModel):
+    room_id: uuid.UUID
+    unavailable_periods: list[UnavailablePeriodRead]

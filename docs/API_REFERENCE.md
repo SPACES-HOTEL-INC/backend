@@ -109,6 +109,11 @@ Authorization: Bearer <access_token>
   - Auth: `require_host`
   - Behavior: removes a block and releases its units for future bookings
 
+- GET /{room_id}/unavailable-dates
+  - Auth: none (public)
+  - Response: `{ "room_id", "unavailable_periods": [{ "check_in_date", "check_out_date" }] }`
+  - Behavior: returns periods where all units are occupied by active bookings and/or staff blocks; ranges are half-open, so `check_out_date` is available again
+
 ---
 
 ## /api/v1/bookings

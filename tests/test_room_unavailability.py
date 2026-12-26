@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
-from app.crud.room_unavailability import ensure_room_capacity
+from app.crud.room_unavailability import ensure_room_capacity, get_room_unavailable_dates
 from app.models.booking import BookingStatus
 from app.schemas.room_unavailability import RoomUnavailabilityCreate
 
@@ -85,5 +85,39 @@ def test_capacity_uses_peak_nightly_occupancy_not_all_overlapping_records():
         await ensure_room_capacity(
             session, room, date(2027, 1, 10), date(2027, 1, 14), quantity=1
         )
+
+    asyncio.run(run())
+
+
+def test_public_unavailable_dates_combine_bookings_and_staff_blocks():
+    async def run():
+        room_id = uuid.uuid4()
+        room = SimpleNamespace(id=room_id, inventory=2)
+        first_booking = SimpleNamespace(
+            check_in=datetime(2027, 1, 10, tzinfo=timezone.utc),
+            check_out=datetime(2027, 1, 13, tzinfo=timezone.utc),
+        )
+        second_booking = SimpleNamespace(
+            check_in=datetime(2027, 1, 13, tzinfo=timezone.utc),
+            check_out=datetime(2027, 1, 15, tzinfo=timezone.utc),
+        )
+        staff_block = SimpleNamespace(
+            check_in_date=date(2027, 1, 11),
+            check_out_date=date(2027, 1, 14),
+            quantity=1,
+        )
+        session = AsyncMock()
+        session.execute.side_effect = [
+            _query_result([first_booking, second_booking]),
+            _query_result([staff_block]),
+        ]
+
+        result = await get_room_unavailable_dates(session, room)
+
+        assert result.room_id == room_id
+        assert [
+            (period.check_in_date, period.check_out_date)
+            for period in result.unavailable_periods
+        ] == [(date(2027, 1, 11), date(2027, 1, 14))]
 
     asyncio.run(run())

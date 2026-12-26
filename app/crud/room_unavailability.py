@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models.booking import Booking, BookingStatus
 from ..models.room import Room
 from ..models.room_unavailability import RoomUnavailability
+from ..schemas.room_unavailability import RoomUnavailableDatesRead, UnavailablePeriodRead
 
 
 async def ensure_room_capacity(
@@ -120,3 +121,57 @@ async def delete_room_unavailability(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unavailable room block not found")
     await session.delete(block)
     await session.commit()
+
+
+async def get_room_unavailable_dates(
+    session: AsyncSession, room: Room
+) -> RoomUnavailableDatesRead:
+    """Return date ranges when every physical unit is occupied.
+
+    Booking and staff-block intervals use half-open ranges: checkout dates are
+    excluded. Adjacent sold-out intervals are merged for simple calendar use.
+    """
+    bookings_result = await session.execute(
+        select(Booking).where(
+            Booking.room_id == room.id,
+            Booking.status.notin_([BookingStatus.CANCELLED, BookingStatus.COMPLETED, BookingStatus.NO_SHOW]),
+            Booking.check_in.is_not(None),
+            Booking.check_out.is_not(None),
+        )
+    )
+    blocks_result = await session.execute(
+        select(RoomUnavailability).where(RoomUnavailability.room_id == room.id)
+    )
+
+    events: dict[date, int] = {}
+
+    def add_interval(start: date, end: date, quantity: int) -> None:
+        events[start] = events.get(start, 0) + quantity
+        events[end] = events.get(end, 0) - quantity
+
+    for booking in bookings_result.scalars().all():
+        if booking.check_in is not None and booking.check_out is not None:
+            add_interval(booking.check_in.date(), booking.check_out.date(), 1)
+    for block in blocks_result.scalars().all():
+        add_interval(block.check_in_date, block.check_out_date, block.quantity)
+
+    boundaries = sorted(events)
+    inventory = max(int(room.inventory or 1), 1)
+    occupied_units = 0
+    periods: list[UnavailablePeriodRead] = []
+    for index, boundary in enumerate(boundaries[:-1]):
+        occupied_units += events[boundary]
+        next_boundary = boundaries[index + 1]
+        if occupied_units < inventory or boundary >= next_boundary:
+            continue
+        if periods and periods[-1].check_out_date == boundary:
+            periods[-1].check_out_date = next_boundary
+        else:
+            periods.append(
+                UnavailablePeriodRead(
+                    check_in_date=boundary,
+                    check_out_date=next_boundary,
+                )
+            )
+
+    return RoomUnavailableDatesRead(room_id=room.id, unavailable_periods=periods)

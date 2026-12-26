@@ -17,13 +17,18 @@ from ..crud.room import create_room as crud_create_room, delete_room, get_room_b
 from ..crud.room_unavailability import (
     create_room_unavailability,
     delete_room_unavailability,
+    get_room_unavailable_dates,
     list_room_unavailabilities,
 )
 from ..database import get_async_session
 from ..models.room import Room
 from ..models.property import Property
 from ..schemas.room import RoomCreate, RoomResponse
-from ..schemas.room_unavailability import RoomUnavailabilityCreate, RoomUnavailabilityRead
+from ..schemas.room_unavailability import (
+    RoomUnavailableDatesRead,
+    RoomUnavailabilityCreate,
+    RoomUnavailabilityRead,
+)
 
 router = APIRouter(prefix="/api/v1/rooms", tags=["rooms"])
 
@@ -221,6 +226,21 @@ async def unblock_room_inventory(
     await _verify_property_ownership(uuid.UUID(str(room.property_id)), user, session)
     await delete_room_unavailability(session, room_id, block_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{room_id}/unavailable-dates",
+    response_model=RoomUnavailableDatesRead,
+)
+async def list_public_room_unavailable_dates(
+    room_id: uuid.UUID,
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Publicly list date ranges with no remaining units for guest calendars."""
+    room = await get_room_by_id(session, room_id)
+    if room is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    return await get_room_unavailable_dates(session, room)
 
 
 @router.delete(
